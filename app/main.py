@@ -95,6 +95,14 @@ _RATE_LIMIT_MAX = 10
 _RATE_LIMIT_WINDOW = 60  # seconds
 _failed_attempts: dict[str, list[float]] = defaultdict(list)
 _rate_limit_lock = threading.Lock()
+# Attack mode: the per-IP limit above is useless against a distributed guesser
+# (one fresh IP per few tries). When failures across ALL IPs pile up, every IP
+# drops to a strict allowance until they age out. Only failures count, so the
+# owner's correct credentials from a clean IP keep working throughout.
+_ATTACK_GLOBAL_MAX = 30        # failures across all IPs ...
+_ATTACK_GLOBAL_WINDOW = 600    # ... within this many seconds trips attack mode
+_ATTACK_IP_MAX = 3             # per-IP failures allowed while in attack mode
+_global_failures: list[float] = []
 _CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAX_COOKIE_BYTES = 5 * 1024 * 1024  # 5 MB
 # The only values feedgen's itunes_explicit() accepts — anything else raises,
@@ -281,14 +289,21 @@ def _check_rate_limit(ip: str) -> bool:
     """Return True if the IP is rate-limited (too many recent failures)."""
     now = time.monotonic()
     with _rate_limit_lock:
-        _failed_attempts[ip] = [t for t in _failed_attempts[ip] if now - t < _RATE_LIMIT_WINDOW]
-        return len(_failed_attempts[ip]) >= _RATE_LIMIT_MAX
+        _global_failures[:] = [t for t in _global_failures if now - t < _ATTACK_GLOBAL_WINDOW]
+        attack = len(_global_failures) >= _ATTACK_GLOBAL_MAX
+        window = _ATTACK_GLOBAL_WINDOW if attack else _RATE_LIMIT_WINDOW
+        limit = _ATTACK_IP_MAX if attack else _RATE_LIMIT_MAX
+        # keep entries for the longest window so attack mode can see older failures
+        _failed_attempts[ip] = [t for t in _failed_attempts[ip] if now - t < _ATTACK_GLOBAL_WINDOW]
+        recent = [t for t in _failed_attempts[ip] if now - t < window]
+        return len(recent) >= limit
 
 
 def _record_failure(ip: str, request: Request | None = None):
     now = time.monotonic()
     with _rate_limit_lock:
         _failed_attempts[ip].append(now)
+        _global_failures.append(now)
     if request is not None and _client_ip_unverified(request):
         port = request.client.port if request.client else "?"
         logger.warning(

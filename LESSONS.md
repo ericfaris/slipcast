@@ -45,3 +45,8 @@ Gotcha: when moving bytes off-origin, re-check the CSP; a test now pins both mod
 - Two settings have side effects beyond the attribute: POLL_INTERVAL_HOURS calls `reschedule_job`
   (job id `poll_all`; the countdown restarts), and POLL_CONCURRENCY swaps in a new ThreadPoolExecutor
   under a lock because pools can't be resized. Submissions go through `_submit_poll`.
+
+## 2026-12-06 — non-root + app-wide failed-login attack mode
+- Container now runs `user: 1000:1000`, `cap_drop: ALL`, `HOME=/tmp` (yt-dlp/node cache). It only needed root's DAC_OVERRIDE because `./data` was root-owned: fixed with `docker run --rm -v "$PWD/data":/d node:26-alpine chown -R 1000:1000 /d` (no sudo needed). If a root `docker run` re-roots `./data`, re-run that.
+- The per-IP limiter (10/min) did nothing against a distributed guesser. Added attack mode: >=30 failures across all IPs in 10 min drops every IP to 3 failures/10 min. Only failures count, so correct creds from a clean IP still work (no lockout-DoS).
+- `.venv` here is broken (points at the old `youtube-rss` path); run tests with `docker run --rm -v "$PWD":/w -w /w python:3.14-slim-trixie bash -c "pip install -r requirements.txt pytest && pytest"`.

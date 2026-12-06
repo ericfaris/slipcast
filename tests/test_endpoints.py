@@ -410,6 +410,55 @@ def test_client_ip_trusts_forwarded_only_from_private_peer():
     assert main._client_ip(r) == "8.8.8.8"
 
 
+# --- Failed-login limiter: per-IP + app-wide attack mode ----------------------
+
+@pytest.fixture
+def clean_limiter():
+    main._failed_attempts.clear()
+    main._global_failures.clear()
+    yield
+    main._failed_attempts.clear()
+    main._global_failures.clear()
+
+
+def test_limiter_per_ip_normal_mode(clean_limiter):
+    for _ in range(main._RATE_LIMIT_MAX - 1):
+        main._record_failure("203.0.113.1")
+    assert not main._check_rate_limit("203.0.113.1")
+    main._record_failure("203.0.113.1")
+    assert main._check_rate_limit("203.0.113.1")
+    assert not main._check_rate_limit("203.0.113.2")  # other IPs unaffected
+
+
+def test_limiter_attack_mode_tightens_every_ip(clean_limiter):
+    # A distributed guesser: many IPs, a couple of failures each.
+    for i in range(main._ATTACK_GLOBAL_MAX // 2):
+        main._record_failure(f"198.51.100.{i}")
+        main._record_failure(f"198.51.100.{i}")
+    # A bystander IP with a few failures is now limited (3 allowed), though it
+    # would be fine under the normal 10/minute allowance.
+    for _ in range(main._ATTACK_IP_MAX):
+        main._record_failure("203.0.113.50")
+    assert main._check_rate_limit("203.0.113.50")
+
+
+def test_limiter_attack_mode_does_not_lock_out_clean_ips(clean_limiter):
+    for i in range(main._ATTACK_GLOBAL_MAX):
+        main._record_failure(f"198.51.100.{i}")
+    assert not main._check_rate_limit("203.0.113.99")  # no failures of its own
+
+
+def test_limiter_attack_mode_expires(clean_limiter, monkeypatch):
+    for i in range(main._ATTACK_GLOBAL_MAX):
+        main._record_failure(f"198.51.100.{i}")
+    for _ in range(main._ATTACK_IP_MAX):
+        main._record_failure("203.0.113.50")
+    assert main._check_rate_limit("203.0.113.50")
+    real = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real() + main._ATTACK_GLOBAL_WINDOW + 5)
+    assert not main._check_rate_limit("203.0.113.50")
+
+
 # --- SSRF / thumbnail URL allowlist -----------------------------------------
 
 @pytest.mark.parametrize("url", [

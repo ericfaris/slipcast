@@ -5,12 +5,16 @@ services:
     build: .
     image: ericfaris/slipcast:latest
     restart: unless-stopped
-    # Hardening: block privilege escalation. Full `cap_drop: [ALL]` is NOT safe
-    # here — the image's non-root user relies on the default-granted DAC_OVERRIDE
-    # to write the root-owned files under ./data (episodes.db, audio/, ...).
-    # To harden further: `sudo chown -R <image-uid> data/`, then `user:` + cap_drop.
+    # Hardening: non-root (uid 1000 = the owner of ./data), no privilege
+    # escalation, no Linux capabilities. ./data must be owned by 1000:1000 —
+    # if it ever ends up root-owned again (e.g. a `docker run` as root), fix it
+    # with: docker run --rm -v "$PWD/data":/d node:26-alpine chown -R 1000:1000 /d
+    # HOME=/tmp gives yt-dlp/node a writable cache dir for a user with no passwd entry.
+    user: "1000:1000"
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     # Probes /health/live — the restart-fixable subset of the health report
     # (scheduler up, polling not stalled). Not /health: that also fails on
     # expired cookies and low disk, which a restart cannot fix, so an automated
@@ -32,6 +36,7 @@ services:
       # (audio + thumbnails) lives in the bucket, not here.
       - ./data:/data
     environment:
+      - HOME=/tmp
       # External URL used in RSS feed links — must be reachable by your podcast app
       - BASE_URL=https://slipcast.mooseflip.com
 
